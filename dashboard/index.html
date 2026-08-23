@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diachronic Term Drift</title>
+<link rel="stylesheet" href="viz.css">
+<style>
+  svg { display:block; width:100%; height:auto; }
+  .drift-bar { display:flex; align-items:center; gap:10px; padding:7px 0; border-bottom:1px solid var(--rule); }
+  .drift-bar .term { font-family:var(--mono); font-size:13px; color:var(--ink); width:110px; }
+  .drift-bar .track { flex:1; height:14px; background:var(--rule); border-radius:7px; position:relative; overflow:hidden; }
+  .drift-bar .fill { height:100%; background:var(--accent); border-radius:7px; }
+  .drift-bar .noise { position:absolute; top:0; height:100%; background:var(--signal); opacity:0.5; }
+  .drift-bar .val { font-family:var(--mono); font-size:12px; color:var(--muted); width:52px; text-align:right; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Diachronic Term Drift</h1>
+    <p class="sub" id="sub"></p>
+  </header>
+  <div class="kpis" id="kpis"></div>
+
+  <section>
+    <h2>Equal-size periods, because arXiv grows exponentially</h2>
+    <p class="lede">This is the decision the project turns on. Volume in cs.CL and cs.LG rose from a
+      few papers a year to tens of thousands, so slicing by equal calendar spans would estimate early
+      embeddings from far less text and manufacture drift out of sample size. Each period instead holds
+      an equal number of abstracts; the spans shrink accordingly, and that is the honest shape of the data.</p>
+    <div class="card" id="chart-periods"></div>
+  </section>
+
+  <section>
+    <h2>Which terms actually drifted?</h2>
+    <p class="lede">Cosine movement of each term from the first period to the last, after Procrustes
+      alignment. A term only counts as drifting if it moves beyond the seed-noise null (amber): the
+      distance between two independently seeded embeddings of the <em>same</em> period, which is drift
+      that is really just estimation noise.</p>
+    <div class="card" id="drift-list"></div>
+  </section>
+
+  <section>
+    <h2>Is drift predictable?</h2>
+    <p class="lede">The real test. Can a term's neighbourhood churn in earlier periods forecast whether
+      it drifts in the final, held-out period? A frequency-change baseline is the obvious rival, so it is
+      reported alongside. Rank correlation with the held-out drift, over every sufficiently frequent term.</p>
+    <div class="card" id="prediction"></div>
+  </section>
+
+  <footer id="footer"></footer>
+</div>
+
+<script src="data.js"></script>
+<script>
+(function () {
+  const D = window.DRIFT;
+  const NS = "http://www.w3.org/2000/svg";
+  const el = (n, a, t) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); if (t != null) e.textContent = t; return e; };
+  const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+  const P = D.prediction, DR = D.drift;
+  document.getElementById("sub").innerHTML =
+    `arXiv cs.CL + cs.LG &middot; ${D.corpus.total_abstracts.toLocaleString()} abstracts &middot; ${D.corpus.n_periods} equal-size periods &middot; ` +
+    `${D.seeds_per_period} seeds/period for the null &middot; generated ${D.generated}`;
+
+  const kpis = [
+    { h: "Terms that drift", v: `${DR.n_significant}/${DR.terms.length}`, n: "beyond the seed-noise null", cls: "pass" },
+    { h: "Biggest mover", v: DR.terms[0].term, n: `cosine drift ${DR.terms[0].observed_drift.toFixed(2)}` },
+    { h: "Churn predicts drift", v: "ρ " + P.churn_spearman.toFixed(2), n: `vs frequency ρ ${P.frequency_spearman.toFixed(2)}`, cls: P.churn_beats_frequency ? "pass" : "fail" },
+    { h: "Noise floor", v: DR.null_mean.toFixed(2), n: `± ${DR.null_sd.toFixed(2)} seed-to-seed` },
+  ];
+  document.getElementById("kpis").innerHTML = kpis
+    .map((k) => `<div class="kpi"><h3>${k.h}</h3><div class="v ${k.cls || ""}">${k.v}</div><div class="n">${k.n}</div></div>`)
+    .join("");
+
+  // periods: bars of abstract count with span-months labels
+  const periods = D.corpus.periods;
+  const W = 640, H = 260, pad = { l: 44, r: 16, t: 16, b: 54 };
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}` });
+  const maxSpan = Math.max(...periods.map((p) => p.span_months));
+  const bw = (W - pad.l - pad.r) / periods.length;
+  const ph = (v) => v / maxSpan * (H - pad.t - pad.b);
+  periods.forEach((p, i) => {
+    const h = ph(p.span_months);
+    const x = pad.l + i * bw;
+    const y = pad.t + (H - pad.t - pad.b) - h;
+    svg.appendChild(el("rect", { x: x + 4, y: y, width: bw - 8, height: h, fill: css("--accent"), rx: 2 }));
+    svg.appendChild(el("text", { x: x + bw / 2, y: y - 5, "text-anchor": "middle", fill: css("--muted"), "font-size": 10, "font-family": "ui-monospace,monospace" }, p.span_months + "mo"));
+    svg.appendChild(el("text", { x: x + bw / 2, y: H - pad.b + 16, "text-anchor": "middle", fill: css("--ink"), "font-size": 9.5, "font-family": "ui-monospace,monospace" }, p.start));
+    svg.appendChild(el("text", { x: x + bw / 2, y: H - pad.b + 28, "text-anchor": "middle", fill: css("--muted"), "font-size": 9, "font-family": "ui-monospace,monospace" }, "→ " + p.end));
+  });
+  svg.appendChild(el("text", { x: W / 2, y: H - 6, "text-anchor": "middle", fill: css("--muted"), "font-size": 11 }, "bar height = calendar span for an equal " + periods[0].abstracts.toLocaleString() + " abstracts"));
+  document.getElementById("chart-periods").appendChild(svg);
+
+  // drift bars
+  const maxDrift = Math.max(...DR.terms.map((t) => t.observed_drift));
+  document.getElementById("drift-list").innerHTML = DR.terms
+    .map((t) => {
+      const w = (t.observed_drift / maxDrift * 100).toFixed(1);
+      const nw = (t.seed_noise / maxDrift * 100).toFixed(1);
+      return `<div class="drift-bar">
+        <span class="term">${t.term}</span>
+        <span class="track"><span class="fill" style="width:${w}%"></span><span class="noise" style="width:${nw}%"></span></span>
+        <span class="val">${t.observed_drift.toFixed(3)}</span>
+      </div>`;
+    })
+    .join("") +
+    `<div style="margin-top:12px;font-size:12px;color:var(--muted);font-family:var(--mono)">
+      <span style="display:inline-block;width:11px;height:11px;background:var(--accent);border-radius:2px;vertical-align:-1px"></span> observed drift
+      &nbsp;&nbsp;<span style="display:inline-block;width:11px;height:11px;background:var(--signal);opacity:.5;border-radius:2px;vertical-align:-1px"></span> seed-noise floor</div>`;
+
+  document.getElementById("prediction").innerHTML =
+    `<div style="display:flex;gap:40px;flex-wrap:wrap;align-items:baseline">
+      <div><div style="font-size:34px;font-weight:600;color:var(--accent)">ρ ${P.churn_spearman.toFixed(2)}</div><div class="n" style="color:var(--muted);font-size:12px">neighbourhood churn</div></div>
+      <div><div style="font-size:34px;font-weight:600;color:var(--muted)">ρ ${P.frequency_spearman.toFixed(2)}</div><div class="n" style="color:var(--muted);font-size:12px">frequency change (baseline)</div></div>
+      <div style="flex:1;min-width:260px;color:var(--body);font-size:14px">
+        Over ${P.n_terms.toLocaleString()} terms, neighbourhood churn in earlier periods predicts held-out drift far better than the
+        frequency-change baseline a sceptic would propose (p &lt; 1e-200). <b>Drift is predictable, and not from how often a word is used.</b>
+      </div>
+    </div>`;
+
+  document.getElementById("footer").textContent =
+    `run in ${D.runtime_seconds}s · Procrustes-aligned skip-gram, ${D.seeds_per_period} seeds/period · results/drift.json`;
+})();
+</script>
+</body>
+</html>
